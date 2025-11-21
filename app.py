@@ -6,43 +6,117 @@ from langchain_core.messages import HumanMessage
 from langchain_openai import OpenAIEmbeddings, ChatOpenAI
 from langchain_community.vectorstores import FAISS
 
-from config import VECTOR_STORE_DIR, OPENAI_API_KEY, TOP_K, LLM_MODEL, LLM_TEMPERATURE
-from ingest import build_vector_store
+from utils import save_uploaded_file, load_any_file
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-# Ensure OPENAI_API_KEY in env
+from config import (
+    VECTOR_STORE_DIR,
+    OPENAI_API_KEY,
+    TOP_K,
+    LLM_MODEL,
+    LLM_TEMPERATURE
+)
+
+# ---------------------------------------------------
+# Environment Setup
+# ---------------------------------------------------
 if OPENAI_API_KEY:
     os.environ.setdefault("OPENAI_API_KEY", OPENAI_API_KEY)
 
 INDEX_PATH = VECTOR_STORE_DIR / "faiss_index"
 EMBEDDINGS = OpenAIEmbeddings()
 
-st.set_page_config(page_title="PDT_ANALYZER", layout="wide")
-st.title("InsightPulse")
+# ---------------------------------------------------
+# Page Config
+# ---------------------------------------------------
+st.set_page_config(page_title="InsightPulse", layout="wide")
+st.title("InsightPulse — Your AI Knowledge Engine")
 
-# -----------------------------
+# ---------------------------------------------------
 # Persistent Chat Session
-# -----------------------------
+# ---------------------------------------------------
 if "messages" not in st.session_state:
-    st.session_state["messages"] = []  # list of {"role": "user/assistant", "content": text}
+    st.session_state["messages"] = []
 
-# Show conversation history
+# Display history
 for msg in st.session_state["messages"]:
     with st.chat_message(msg["role"]):
         st.write(msg["content"])
 
-# -----------------------------
-# Sidebar for ingestion
-# -----------------------------
-with st.sidebar:
-    st.header("Controls")
-    if st.button("(Re)ingest documents from data dir"):
-        with st.spinner("Ingesting documents (this may take a while)..."):
-            build_vector_store(recreate=True)
-            st.success("Ingested and saved vector store.")
-    top_k = st.number_input("Top K documents to retrieve", min_value=1, max_value=10, value=TOP_K)
 
-# Load vectorstore
+# ---------------------------------------------------
+# File Upload → Chunk → Embeddings → FAISS
+# ---------------------------------------------------
+def process_uploaded_files(files, mode):
+    local_paths = [save_uploaded_file(f) for f in files]
+
+    all_docs = []
+    for p in local_paths:
+        docs = load_any_file(p)
+        for d in docs:
+            d.metadata = {"source": p.name}
+        all_docs.extend(docs)
+
+    splitter = RecursiveCharacterTextSplitter(
+        chunk_size=1000,
+        chunk_overlap=200
+    )
+    chunks = splitter.split_documents(all_docs)
+
+    # Fresh or add mode
+    if mode == "Rebuild (fresh store)" or not INDEX_PATH.exists():
+        vs = FAISS.from_documents(chunks, EMBEDDINGS)
+    else:
+        vs = FAISS.load_local(
+            str(INDEX_PATH),
+            EMBEDDINGS,
+            allow_dangerous_deserialization=True
+        )
+        vs.add_documents(chunks)
+
+    vs.save_local(str(INDEX_PATH))
+
+
+# ---------------------------------------------------
+# Sidebar (UI-based ingestion only)
+# ---------------------------------------------------
+with st.sidebar:
+    st.header("Knowledge Base Builder")
+
+    uploaded_files = st.file_uploader(
+        "Upload PDF / DOCX / TXT / MD",
+        type=["pdf", "docx", "txt", "md"],
+        accept_multiple_files=True
+    )
+
+    ingest_mode = st.radio(
+        "Ingestion Mode:",
+        ["Add to existing store", "Rebuild (fresh store)"]
+    )
+
+    if st.button("📥 Build Knowledge Base"):
+        if not uploaded_files:
+            st.warning("Upload at least one document first.")
+        else:
+            with st.spinner("Processing and embedding documents..."):
+                process_uploaded_files(uploaded_files, ingest_mode)
+            st.success("Knowledge base updated successfully!")
+
+    st.divider()
+
+    top_k = st.number_input(
+        "Top K results",
+        min_value=1,
+        max_value=10,
+        value=TOP_K
+    )
+
+
+# ---------------------------------------------------
+# Load Vector Store
+# ---------------------------------------------------
 vectorstore = None
+
 if INDEX_PATH.exists():
     try:
         vectorstore = FAISS.load_local(
@@ -53,54 +127,54 @@ if INDEX_PATH.exists():
     except Exception as e:
         st.error(f"Failed to load vector store: {e}")
 else:
-    st.info("No vector store found — please ingest documents first.")
+    st.warning("⚠ No knowledge base found. Upload documents to create one.")
 
-# -----------------------------
+
+# ---------------------------------------------------
 # Chat Input
-# -----------------------------
-query = st.chat_input("Ask me anything about your documents...")
+# ---------------------------------------------------
+query = st.chat_input("Ask your question...")
 
 if query:
-    # Add to session history
     st.session_state["messages"].append({"role": "user", "content": query})
 
     with st.chat_message("user"):
         st.write(query)
 
     if not vectorstore:
-        st.error("Vector store not loaded. Please ingest documents.")
-    else:
-        # Retrieve documents
-        with st.spinner("Searching for relevant passages..."):
-            results = vectorstore.similarity_search_with_score(query, k=top_k)
-
-        contexts = []
-        with st.expander("📄 Show Retrieved Passages"):
-            for i, (doc, score) in enumerate(results):
-                src = doc.metadata.get("source", "unknown")
-                snippet = doc.page_content[:1200]
-                st.markdown(f"**{i+1}. Source:** {src} — _score_: {score:.4f}")
-                st.code(snippet, language="text")
-                contexts.append(snippet)
-
-        # Build augmented prompt
-        prompt = (
-            "You are a helpful assistant. Use the following retrieved passages from a knowledge base "
-            "to answer the question. If the answer is not contained in the passages, say you don't know.\n\n"
-            "Retrieved passages:\n\n"
-            + "\n\n---\n\n".join(contexts)
-            + f"\n\nQuestion: {query}\n\nAnswer concisely."
-        )
-
-        # LLM call
-        with st.spinner("Thinking..."):
-            llm = ChatOpenAI(model_name=LLM_MODEL, temperature=LLM_TEMPERATURE)
-            response = llm.invoke([HumanMessage(content=prompt)])
-            answer = response.content
-
-        # Add assistant msg to session
-        st.session_state["messages"].append({"role": "assistant", "content": answer})
-
-        # Display assistant response
         with st.chat_message("assistant"):
-            st.write(answer)
+            st.write("⚠ No knowledge base available. Upload documents first.")
+        st.stop()
+
+    # Retrieve top-K related chunks
+    with st.spinner("Searching knowledge base..."):
+        results = vectorstore.similarity_search_with_score(query, k=top_k)
+
+    contexts = []
+    with st.expander("📄 Show Retrieved Passages"):
+        for i, (doc, score) in enumerate(results):
+            snippet = doc.page_content[:1000]
+            src = doc.metadata.get("source", "Unknown")
+            st.markdown(f"### {i+1}. Source: `{src}` — Score: {score:.4f}")
+            st.code(snippet)
+            contexts.append(snippet)
+
+    # Construct augmented prompt
+    prompt = (
+        "Use only the information from the retrieved passages to answer the question.\n"
+        "If the answer is not found, say you don't know.\n\n"
+        "Retrieved Passages:\n"
+        + "\n\n---\n\n".join(contexts)
+        + f"\n\nQuestion: {query}\n\nAnswer:"
+    )
+
+    # Generate answer
+    with st.spinner("Generating answer..."):
+        llm = ChatOpenAI(model_name=LLM_MODEL, temperature=LLM_TEMPERATURE)
+        response = llm.invoke([HumanMessage(content=prompt)])
+        answer = response.content
+
+    st.session_state["messages"].append({"role": "assistant", "content": answer})
+
+    with st.chat_message("assistant"):
+        st.write(answer)
