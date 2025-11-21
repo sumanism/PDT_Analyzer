@@ -136,5 +136,3 @@ The web UI will open in your default browser.
 * Highlight matched text segments in retrieved chunks.
 
 ---
-
-This completes the full `README.md` file. Let me know if you want a version formatted for GitHub releases, documentation sites, or internal engineering handbooks.
